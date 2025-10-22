@@ -1,0 +1,22 @@
+{
+  "id": "proxmox-uki-migration",
+  "started": "2025-10-22T11:46:29+02:00",
+  "lastUpdated": "2025-10-22T11:58:17+02:00",
+  "status": "active",
+  "phase": "detail",
+  "progress": {
+    "discovery": { "answered": 5, "total": 5 },
+    "detail": { "answered": 5, "total": 5 }
+  },
+  "contextFiles": [
+    "README.md",
+    "etc/kernel/postinst.d/50-uki-sync",
+    "etc/systemd/ukify.conf",
+    "scripts/esp-helper.sh",
+    "/etc/kernel/postinst.d/zz-proxmox-boot",
+    "/etc/kernel/postinst.d/initramfs-tools",
+    "/etc/kernel/postinst.d/proxmox-auto-removal",
+    "/usr/sbin/proxmox-boot-tool"
+  ],
+  "relatedFeatures": []
+}

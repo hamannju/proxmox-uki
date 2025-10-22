@@ -1,0 +1,16 @@
+{
+  "id": "install-uninstall-uki",
+  "started": "2025-10-22T13:51:59+02:00",
+  "lastUpdated": "2025-10-22T13:59:14+02:00",
+  "status": "active",
+  "phase": "detail",
+  "progress": {
+    "discovery": { "answered": 5, "total": 5 },
+    "detail": { "answered": 5, "total": 5 }
+  },
+  "contextFiles": [
+    "scripts/disable-proxmox-stock-boot.sh",
+    "etc/kernel/postinst.d/50-uki-sync"
+  ],
+  "relatedFeatures": []
+}

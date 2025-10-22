@@ -1,0 +1,9 @@
+- Repo centers on `/etc/kernel/postinst.d/50-uki-sync`, a post-install hook that replaces Proxmox’s default ESP sync logic by building a UKI with `ukify`, signing it, copying to `EFI/Linux/proxmox-<kver>.efi`, and force-setting the systemd-boot default entry for each UUID in `/etc/kernel/proxmox-boot-uuids`.
+- `scripts/esp-helper.sh` + `mount-esp.sh`/`umount-esp.sh` provide reusable helpers for locating and mounting ESPs defined in `/etc/kernel/proxmox-boot-uuids`, mirroring the expectations of `proxmox-boot-tool` and enabling custom maintenance flows.
+- Stock Proxmox kernel hooks still present under `/etc/kernel/postinst.d/`:
+  - `initramfs-tools` regenerates initrds for the new kernel.
+  - `zz-proxmox-boot` sources `/usr/share/proxmox-kernel-helper/scripts/functions`, mounts each ESP, copies `vmlinuz`/`initrd` pairs (or loader entries) under `EFI/proxmox/<kver>/`, manages loader entries, and prunes old kernels.
+  - `proxmox-auto-removal` refreshes apt auto-removal settings to keep designated kernels installed.
+  - `zz-update-grub` only runs on legacy setups but remains installed.
+- `/usr/sbin/proxmox-boot-tool` orchestrates ESP initialization, kernel pinning, and the `refresh` workflow that reuses the same helper library as `zz-proxmox-boot`, ensuring automatic ESP syncs on package events.
+- Proxmox VE bootloader docs emphasize that `update-initramfs` and apt triggers call `proxmox-boot-tool refresh` automatically, and that managed systems expect kernels + initrds staged either under `EFI/proxmox/<kver>/` (systemd-boot) or root of ESP (GRUB); UKI-only flow must ensure these hooks no longer push duplicate entries.

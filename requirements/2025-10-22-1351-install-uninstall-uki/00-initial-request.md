@@ -1,0 +1,1 @@
+I would like to have a script to both install and also uninstall the UKI setup. Essentially to migrate an existing Proxmox installation to the UKI version or to revert a UKI setup to a regular Proxmox installation.

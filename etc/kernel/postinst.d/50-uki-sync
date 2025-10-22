@@ -32,6 +32,10 @@ UKI_BUILD_DIR="${UKI_BUILD_DIR:-${REPO_ROOT}/build/uki}"
 ESP_UUID_FILE="${ESP_UUID_FILE:-/etc/kernel/proxmox-boot-uuids}"
 CMDLINE_FILE="${CMDLINE_FILE:-/etc/kernel/cmdline}"
 LOADER_TIMEOUT="${LOADER_TIMEOUT:-10}"
+TPM_INITRAMFS_HELPER="${REPO_ROOT}/etc/initramfs-tools/scripts/local-top/90-tpm2-unseal"
+TPM_INITRAMFS_DEST="/etc/initramfs-tools/scripts/local-top/90-tpm2-unseal"
+TPM_CONFIG_SOURCE="${REPO_ROOT}/etc/uki/tpm-unseal.conf.example"
+TPM_CONFIG_DEST="/etc/uki/tpm-unseal.conf"
 
 KERNEL_VERSION="${1:-$(uname -r)}"
 
@@ -49,6 +53,36 @@ LINUX="/boot/vmlinuz-${KERNEL_VERSION}"
 INITRD="/boot/initrd.img-${KERNEL_VERSION}"
 require_file "$LINUX"
 require_file "$INITRD"
+
+sync_tpm_unseal_assets() {
+  if [ -x "$TPM_INITRAMFS_HELPER" ]; then
+    mkdir -p "$(dirname "$TPM_INITRAMFS_DEST")"
+    if [ ! -f "$TPM_INITRAMFS_DEST" ] || ! cmp -s "$TPM_INITRAMFS_HELPER" "$TPM_INITRAMFS_DEST"; then
+      log "Updating TPM unseal initramfs helper"
+      install -m 0755 "$TPM_INITRAMFS_HELPER" "$TPM_INITRAMFS_DEST"
+      TPM_ASSETS_UPDATED=1
+    fi
+  else
+    log "Warning: TPM unseal helper missing at $TPM_INITRAMFS_HELPER"
+  fi
+
+  mkdir -p "$(dirname "$TPM_CONFIG_DEST")"
+  if [ -f "$TPM_CONFIG_SOURCE" ] && [ ! -f "$TPM_CONFIG_DEST" ]; then
+    log "Installing TPM unseal config template to $TPM_CONFIG_DEST"
+    install -m 0640 "$TPM_CONFIG_SOURCE" "$TPM_CONFIG_DEST"
+  fi
+}
+
+TPM_ASSETS_UPDATED=0
+sync_tpm_unseal_assets
+if [ "$TPM_ASSETS_UPDATED" -eq 1 ]; then
+  if command -v update-initramfs >/dev/null 2>&1; then
+    log "Regenerating initramfs to embed TPM assets"
+    update-initramfs -u -k "$KERNEL_VERSION"
+  else
+    log "Warning: update-initramfs not found; TPM helper may be missing from initramfs"
+  fi
+fi
 
 TMP_OUTPUT="$(mktemp "${UKI_BUILD_DIR}/proxmox-${KERNEL_VERSION}.efi.XXXXXX")"
 FINAL_OUTPUT="${UKI_BUILD_DIR}/proxmox-${KERNEL_VERSION}.efi"
@@ -126,6 +160,19 @@ EOF_ENTRY
     }
   ' "$loader_conf" > "$tmp_conf"
   mv "$tmp_conf" "$loader_conf"
+
+  for legacy_dir in "${mount_point}/EFI/proxmox" "${mount_point}/proxmox"; do
+    if [ -d "$legacy_dir" ]; then
+      log "Removing legacy kernel/initrd tree ${legacy_dir}"
+      rm -rf "$legacy_dir"
+    fi
+  done
+
+  find "$loader_dir" -maxdepth 1 -type f -name 'proxmox-*.conf' ! -name 'proxmox-uki-*.conf' -print0 2>/dev/null | \
+    while IFS= read -r -d '' stale_entry; do
+      log "Pruning legacy loader entry $(basename "$stale_entry")"
+      rm -f "$stale_entry"
+    done
 
   if command -v bootctl >/dev/null 2>&1; then
     bootctl --esp-path="$mount_point" set-timeout "$LOADER_TIMEOUT" || log "bootctl failed to set timeout"

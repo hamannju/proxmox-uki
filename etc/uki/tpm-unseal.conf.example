@@ -1,0 +1,21 @@
+# TPM2 unseal configuration sourced by initramfs/local-top/90-tpm2-unseal
+# Copy to /etc/uki/tpm-unseal.conf and adjust for your host.
+
+# Path inside the initramfs that contains the sealed secret blob created with tpm2-tools.
+TPM_SEALED_BLOB="/etc/uki/zfs-key.blob"
+
+# Path where the unsealed secret will be written during early boot.
+TPM_SECRET_OUTPUT="/run/keys/zfs.key"
+
+# Ownership/permissions for the extracted secret.
+TPM_SECRET_OWNER="root:root"
+TPM_SECRET_MODE=0600
+
+# Extra options forwarded to tpm2_unseal (default enforces PCR 7+11).
+TPM2_UNSEAL_OPTS="--pcr-list sha256:7,11"
+
+# Optional: override the TPM2 device path (`auto`, `/dev/tpmrm0`, etc.).
+TPM2_DEVICE="auto"
+
+# Optional: add further tpm2_unseal flags (leave empty for simple policies).
+#TPM2_UNSEAL_OPTS="--pcr-list sha256:7,11 --auth somevalue"

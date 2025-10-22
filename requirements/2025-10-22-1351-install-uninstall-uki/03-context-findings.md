@@ -1,0 +1,5 @@
+- `scripts/disable-proxmox-stock-boot.sh` already wraps stub/restore logic for `/etc/kernel/postinst.d/zz-proxmox-boot` and `proxmox-boot-tool`, providing a foundation for a broader install/uninstall workflow.
+- `etc/kernel/postinst.d/50-uki-sync` handles UKI build/deploy and now drops TPM helpers plus legacy cleanup; installing UKI mode means placing this hook and copying configs.
+- Reversion requires restoring stock hooks, removing `/etc/kernel/postinst.d/50-uki-sync`, clearing `/etc/initramfs-tools/scripts/local-top/90-tpm2-unseal`, reinstalling classic loader content via `proxmox-boot-tool refresh`, and ensuring UKI artifacts (`EFI/Linux/proxmox-*.efi`, loader entries) are removed if desired.
+- Sensitive assets live under `/etc/kernel/secureboot/` (signing keys) and `/etc/uki/` (TPM config/sealed blobs); scripts must avoid overwriting them without confirmation/backups.
+- Prior requirements docs (`requirements/*`) give context for UKI setup; new scripts should align with those conventions and log actions clearly for remote/SSH usage.

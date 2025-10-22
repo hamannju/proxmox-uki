@@ -8,19 +8,25 @@ Utilities and configuration templates to build and deploy signed Unified Kernel 
 
 ## Repository Layout
 - `etc/systemd/ukify.conf` – base ukify configuration referenced by the hook (copy to `/etc/systemd/ukify.conf`).
-- `etc/kernel/postinst.d/50-uki-sync` – postinst hook that rebuilds the UKI, signs it, syncs it to every ESP, enforces the UKI as the default entry, and sets the boot menu timeout.
+- `etc/kernel/postinst.d/50-uki-sync` – postinst hook that rebuilds the UKI, signs it, syncs it to every ESP, enforces the UKI as the default entry, removes legacy kernel/initrd layouts, and sets the boot menu timeout.
+- `etc/initramfs-tools/scripts/local-top/90-tpm2-unseal` – initramfs helper that unseals a TPM2-protected secret during early boot.
+- `etc/uki/tpm-unseal.conf.example` – sample configuration for the TPM unseal helper.
+- `scripts/uki-migrate.sh` – non-interactive installer/uninstaller for switching between UKI-only and stock Proxmox boot flows.
+- `scripts/disable-proxmox-stock-boot.sh` – idempotent helper to disable the stock `zz-proxmox-boot` hook and divert `proxmox-boot-tool`.
 - `scripts/` – helper utilities for mounting ESPs (`mount-esp.sh`, `umount-esp.sh`) and shared logic (`esp-helper.sh`).
 - `requirements/` – captured discovery notes and requirements for the UKI workflow.
 
-## Setup
-1. Install the packages above on the Proxmox host.
-2. Copy `etc/systemd/ukify.conf` to `/etc/systemd/ukify.conf`.
-3. Copy `etc/kernel/postinst.d/50-uki-sync` to `/etc/kernel/postinst.d/50-uki-sync` and `chmod 0755` it.
-4. Export `UKI_REPO_ROOT=/root/github/proxmox-uki` (or the path where this repo lives). Optional overrides:
-   - `UKI_CONFIG_PATH` – alternate config path if not using `/etc/systemd/ukify.conf`.
-   - `UKI_BUILD_DIR` – staging directory for signed UKIs (defaults to `<repo>/build/uki`).
-   - `LOADER_TIMEOUT` – boot menu timeout in seconds (default `10`).
-5. Run `/etc/kernel/postinst.d/50-uki-sync $(uname -r)` once to seed the UKI; future kernel installs trigger it automatically.
+## Quick start
+1. Install the required packages.
+2. Run `scripts/uki-migrate.sh install` as root to migrate the host into UKI mode. The script disables legacy hooks, copies the UKI assets, rebuilds initramfs + UKIs for every installed kernel, and syncs them to all ESPs.
+3. Use `scripts/uki-migrate.sh status` to confirm the state. Revert any time with `scripts/uki-migrate.sh uninstall`, which restores the stock hooks and re-runs `proxmox-boot-tool refresh` while keeping UKI artefacts for fallback.
+
+## Manual setup (optional)
+If you prefer to stage components by hand:
+1. Disable stock boot hooks with `scripts/disable-proxmox-stock-boot.sh`.
+2. Copy `etc/systemd/ukify.conf` to `/etc/systemd/ukify.conf` and `etc/kernel/postinst.d/50-uki-sync` to `/etc/kernel/postinst.d/50-uki-sync` (chmod `0755`).
+3. Optionally copy the TPM helper (`etc/initramfs-tools/scripts/local-top/90-tpm2-unseal`) and config template (`etc/uki/tpm-unseal.conf.example`); exporting `UKI_REPO_ROOT` lets the hook locate repo assets.
+4. Run `/etc/kernel/postinst.d/50-uki-sync "$(uname -r)"` once to seed the initial UKI. Future kernel installs trigger it automatically.
 
 ## Handy Commands
 - Inspect generated UKI: `ukify inspect build/uki/proxmox-<kernel>.efi --measure`
