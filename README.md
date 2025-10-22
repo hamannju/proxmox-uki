@@ -19,7 +19,7 @@ Utilities and configuration templates to build and deploy signed Unified Kernel 
 ## Quick start
 1. Install the required packages.
 2. Run `scripts/uki-migrate.sh install` as root to migrate the host into UKI mode. The script disables legacy hooks, copies the UKI assets, rebuilds initramfs + UKIs for every installed kernel, and syncs them to all ESPs.
-3. Use `scripts/uki-migrate.sh status` to confirm the state. Revert any time with `scripts/uki-migrate.sh uninstall`, which restores the stock hooks and re-runs `proxmox-boot-tool refresh` while keeping UKI artefacts for fallback.
+3. Use `scripts/uki-migrate.sh status` to confirm the state. Revert any time with `scripts/uki-migrate.sh uninstall`, which restores the stock hooks, makes legacy loader entries the default boot target, and leaves UKI artefacts available for manual fallback (add `--purge-uki` to remove them entirely).
 
 ## Manual setup (optional)
 If you prefer to stage components by hand:

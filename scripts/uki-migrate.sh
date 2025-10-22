@@ -2,7 +2,7 @@
 # Automates installation/uninstallation of the UKI boot workflow on Proxmox VE.
 # Usage:
 #   uki-migrate.sh install
-#   uki-migrate.sh uninstall [--fast-initramfs]  # skips update-initramfs -u -k all
+#   uki-migrate.sh uninstall [--fast-initramfs] [--purge-uki]
 #   uki-migrate.sh status
 
 set -euo pipefail
@@ -22,6 +22,8 @@ SECUREBOOT_DIR="/etc/kernel/secureboot"
 SECUREBOOT_KEY="${SECUREBOOT_DIR}/db.key.pem"
 SECUREBOOT_CERT="${SECUREBOOT_DIR}/db.crt.pem"
 ESP_UUID_FILE="/etc/kernel/proxmox-boot-uuids"
+UKI_ENTRY_PREFIX="proxmox-uki-"
+UKI_FALLBACK_PREFIX="uki-fallback-"
 DEFAULT_KERNEL_REGEX='^proxmox-kernel-.*-pve-signed$'
 
 log() { echo "[uki-migrate] $*" >&2; }
@@ -65,12 +67,16 @@ ensure_secureboot_keys() {
   ukify genkey --common-name "SecureBoot signing key on $(hostname -f 2>/dev/null || hostname)" || die "Failed to generate Secure Boot keys"
 }
 
-ensure_proxmox_esp_layout() {
+for_each_esp() {
+  local callback="$1"
+  shift || true
+
   if [ ! -f "$ESP_UUID_FILE" ]; then
-    warn "ESP UUID list $ESP_UUID_FILE missing; cannot pre-create /EFI/proxmox"
-    return
+    warn "ESP UUID list $ESP_UUID_FILE missing; cannot traverse ESPs"
+    return 1
   fi
 
+  local uuid
   while read -r uuid; do
     uuid=${uuid%%#*}
     uuid=${uuid//[[:space:]]/}
@@ -82,7 +88,7 @@ ensure_proxmox_esp_layout() {
       continue
     fi
 
-    local mount_point="/run/uki-restore-${uuid}"
+    local mount_point="/run/uki-esp-${uuid}"
     mkdir -p "$mount_point"
     if ! mount -t vfat "$dev" "$mount_point"; then
       warn "Failed to mount ${dev}; skipping"
@@ -90,11 +96,130 @@ ensure_proxmox_esp_layout() {
       continue
     fi
 
-    mkdir -p "${mount_point}/EFI/proxmox" "${mount_point}/loader/entries"
+    "$callback" "$mount_point" "$uuid" "$@"
+    local cb_status=$?
 
-    umount "$mount_point"
-    rmdir "$mount_point"
+    umount "$mount_point" 2>/dev/null || warn "Failed to unmount ${mount_point}"
+    rmdir "$mount_point" 2>/dev/null || true
+
+    if [ $cb_status -ne 0 ]; then
+      return $cb_status
+    fi
   done < "$ESP_UUID_FILE"
+}
+
+ensure_proxmox_esp_layout() {
+  ensure_layout_cb() {
+    local mount_point="$1"
+    mkdir -p "${mount_point}/EFI/proxmox" "${mount_point}/loader/entries"
+  }
+  for_each_esp ensure_layout_cb
+}
+
+adjust_uki_loader_entries() {
+  local purge_uki="$1"
+  local latest_kernel
+  latest_kernel=$(list_installed_kernels | sort -V | tail -n1)
+  local default_entry=""
+  if [ -n "$latest_kernel" ]; then
+    default_entry="proxmox-${latest_kernel}.conf"
+  else
+    warn "No proxmox kernels detected; cannot set default loader entry"
+  fi
+  log "Adjusting UKI loader entries on ESPs (purge=${purge_uki})"
+
+  adjust_cb() {
+    local mount_point="$1"
+    local uuid="$2"
+    local purge="$3"
+    local default_entry_local="$4"
+    local loader_dir="${mount_point}/loader/entries"
+
+    mkdir -p "$loader_dir"
+
+    # Rename any proxmox-uki entries to uki-fallback prefix.
+    for entry in "${loader_dir}/${UKI_ENTRY_PREFIX}"*.conf; do
+      [ -e "$entry" ] || continue
+      local basename entry_version new_basename new_path
+      basename=$(basename "$entry")
+      entry_version=${basename#"${UKI_ENTRY_PREFIX}"}
+      entry_version=${entry_version%.conf}
+      if [ "$purge" -eq 1 ]; then
+        log "Purging UKI loader entry ${basename} on ESP ${uuid}"
+        rm -f "$entry"
+        continue
+      fi
+      new_basename="${UKI_FALLBACK_PREFIX}${entry_version}.conf"
+      new_path="${loader_dir}/${new_basename}"
+      log "Renaming ${basename} -> ${new_basename} on ESP ${uuid}"
+      mv "$entry" "$new_path"
+      sanitize_fallback_entry "$new_path" "$entry_version"
+    done
+
+    # Update existing fallback entries (or purge if requested).
+    for entry in "${loader_dir}/${UKI_FALLBACK_PREFIX}"*.conf; do
+      [ -e "$entry" ] || continue
+      local basename entry_version
+      basename=$(basename "$entry")
+      entry_version=${basename#"${UKI_FALLBACK_PREFIX}"}
+      entry_version=${entry_version%.conf}
+      if [ "$purge" -eq 1 ]; then
+        log "Purging fallback UKI entry ${basename} on ESP ${uuid}"
+        rm -f "$entry"
+        continue
+      fi
+      sanitize_fallback_entry "$entry" "$entry_version"
+    done
+
+    if [ "$purge" -eq 1 ]; then
+      log "Purging UKI EFI images on ESP ${uuid}"
+      rm -f "${mount_point}/EFI/Linux/proxmox-"*.efi 2>/dev/null || true
+    fi
+
+    if [ -n "$default_entry_local" ] && [ -f "${loader_dir}/${default_entry_local}" ]; then
+      bootctl --esp-path="$mount_point" set-default "$default_entry_local" || \
+        warn "bootctl failed to set default on ESP ${uuid}"
+    else
+      warn "Default entry ${default_entry_local:-<none>} missing on ESP ${uuid}"
+    fi
+
+    bootctl --esp-path="$mount_point" update >/dev/null 2>&1 || true
+  }
+
+  sanitize_fallback_entry() {
+    local path="$1"
+    local version="$2"
+    local tmp
+    tmp=$(mktemp "${path}.XXXX")
+    local have_sort_key=0
+    local have_title=0
+    while IFS= read -r line; do
+      case "$line" in
+        sort-key*)
+          echo "sort-key 90-uki-${version}" >>"$tmp"
+          have_sort_key=1
+          ;;
+        title*)
+          echo "title    Proxmox UKI (fallback ${version})" >>"$tmp"
+          have_title=1
+          ;;
+        *)
+          echo "$line" >>"$tmp"
+          ;;
+      esac
+    done < "$path"
+
+    if [ $have_sort_key -eq 0 ]; then
+      echo "sort-key 90-uki-${version}" >>"$tmp"
+    fi
+    if [ $have_title -eq 0 ]; then
+      echo "title    Proxmox UKI (fallback ${version})" >>"$tmp"
+    fi
+
+    mv "$tmp" "$path"
+  }
+
+  for_each_esp adjust_cb "$purge_uki" "$default_entry"
 }
 
 list_installed_kernels() {
@@ -162,10 +287,14 @@ install_mode() {
 
 uninstall_mode() {
   local fast_initramfs=0
+  local purge_uki=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --fast-initramfs)
         fast_initramfs=1
+        ;;
+      --purge-uki)
+        purge_uki=1
         ;;
       *)
         die "Unknown uninstall flag: $1"
@@ -211,7 +340,13 @@ uninstall_mode() {
   log "Running proxmox-boot-tool refresh to republish legacy entries"
   proxmox-boot-tool refresh
 
-  log "Uninstall phase completed; UKI artifacts on ESP are retained for fallback"
+  adjust_uki_loader_entries "$purge_uki"
+
+  if [ "$purge_uki" -eq 1 ]; then
+    log "Uninstall phase completed; UKI artifacts removed from ESPs"
+  else
+    log "Uninstall phase completed; UKI artifacts on ESP remain available for fallback"
+  fi
 }
 
 status_mode() {
@@ -258,8 +393,8 @@ Usage: $(basename "$0") <command> [options]
 
 Commands:
   install                    Install UKI workflow; rebuild UKIs for all kernels.
-  uninstall [--fast-initramfs]
-                             Restore stock Proxmox boot tooling. Retains UKI artifacts.
+  uninstall [--fast-initramfs] [--purge-uki]
+                             Restore stock Proxmox boot tooling. Default retains UKI artifacts; --purge-uki removes them.
   status                     Show current hook and bootloader state.
   help                       Show this message.
 USAGE
