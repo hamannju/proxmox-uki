@@ -1,0 +1,5 @@
+- `scripts/uki-migrate.sh` orchestrates install/uninstall/status flows; uninstall currently calls `proxmox-boot-tool refresh` but leaves UKI loader entries named `proxmox-uki-<kver>.conf`, allowing systemd-boot to match them first.
+- `scripts/disable-proxmox-stock-boot.sh` handles diverting/restoring `proxmox-boot-tool` and swapping the stock postinst hook; revert tooling should reuse its `--restore` behavior.
+- `etc/kernel/postinst.d/50-uki-sync` previously removed `/EFI/proxmox` directories; uninstall flow now recreates them, but UKI entries still keep sort key `00-uki-*`, which may dominate menu order.
+- Default loader configuration (`proxmox-boot-tool` refresh) sets `loader/loader.conf` to `default proxmox-*` and `timeout 10`; ensuring infix patterns match only legacy entries is crucial.
+- UKI images remain under `/EFI/Linux/proxmox-<kver>.efi`; retention for fallback is desired, but we must demote or rename their loader entry names to avoid default selection.

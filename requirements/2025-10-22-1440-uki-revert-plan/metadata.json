@@ -1,0 +1,15 @@
+{
+  "id": "uki-revert-plan",
+  "started": "2025-10-22T14:41:00+02:00",
+  "lastUpdated": "2025-10-22T14:46:50+02:00",
+  "status": "active",
+  "phase": "detail",
+  "progress": {
+    "discovery": { "answered": 5, "total": 5 },
+    "detail": { "answered": 5, "total": 5 }
+  },
+  "contextFiles": [
+    "scripts/uki-migrate.sh"
+  ],
+  "relatedFeatures": []
+}
