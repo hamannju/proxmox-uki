@@ -31,8 +31,9 @@ If you prefer to stage components by hand:
 ## Handy Commands
 - Inspect generated UKI: `ukify inspect build/uki/proxmox-<kernel>.efi --measure`
 - Verify signature: `sbverify --list build/uki/proxmox-<kernel>.efi`
-- Mount first ESP for manual inspection: `scripts/mount-esp.sh /tmp/esp`
-- Adjust default entry manually (if needed): `bootctl --esp-path=/tmp/esp set-default proxmox-uki-<kernel>.conf`
+- View loader state: `bootctl status`
+- Mount the first ESP for manual work: `scripts/mount-esp.sh /tmp/esp` (sets `$ESP_MOUNT_POINT`)
+- Adjust the default entry on a mounted ESP: `bootctl --esp-path="$ESP_MOUNT_POINT" set-default proxmox-uki-<kernel>.conf`
 
 ## References
 - Proxmox Secure Boot: https://pve.proxmox.com/wiki/Secure_Boot_Setup
