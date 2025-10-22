@@ -1,0 +1,26 @@
+{
+  "id": "ukify-conf-current-setup",
+  "started": "2025-10-22T01:31:47+02:00",
+  "lastUpdated": "2025-10-22T01:41:01+02:00",
+  "status": "active",
+  "phase": "complete",
+  "progress": {
+    "discovery": {
+      "answered": 5,
+      "total": 5
+    },
+    "detail": {
+      "answered": 5,
+      "total": 5
+    }
+  },
+  "contextFiles": [
+    "README.md",
+    "scripts/esp-helper.sh",
+    "scripts/mount-esp.sh",
+    "scripts/umount-esp.sh",
+    "/etc/kernel/cmdline",
+    "/etc/kernel/proxmox-boot-uuids"
+  ],
+  "relatedFeatures": []
+}

@@ -1,0 +1,1 @@
+Please review the documentation of ukify: https://www.freedesktop.org/software/systemd/man/latest/ukify.html I want you to analyze the kernel, initrd, cmdline, and boot configuration on this current system and then create a ukify.conf file that creates a UKI of the current setup.

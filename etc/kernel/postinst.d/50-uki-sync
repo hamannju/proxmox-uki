@@ -1,0 +1,143 @@
+#!/bin/bash
+# Proxmox kernel postinst hook to build and deploy a Unified Kernel Image (UKI).
+# Install as /etc/kernel/postinst.d/50-uki-sync and ensure `ukify` plus
+# sbsigntool dependencies are available. The script rebuilds the UKI for the
+# freshly installed kernel and copies it to every ESP listed in
+# /etc/kernel/proxmox-boot-uuids, creating a matching systemd-boot entry.
+
+set -euo pipefail
+
+log() {
+  echo "[50-uki-sync] $*" >&2
+}
+
+die() {
+  log "ERROR: $*"
+  exit 1
+}
+
+require_file() {
+  local path="$1"
+  [ -f "$path" ] || die "Missing required file: $path"
+}
+
+require_dir() {
+  local path="$1"
+  [ -d "$path" ] || die "Missing required directory: $path"
+}
+
+REPO_ROOT="${UKI_REPO_ROOT:-/root/github/proxmox-uki}"
+UKI_CONFIG="${UKI_CONFIG_PATH:-/etc/systemd/ukify.conf}"
+UKI_BUILD_DIR="${UKI_BUILD_DIR:-${REPO_ROOT}/build/uki}"
+ESP_UUID_FILE="${ESP_UUID_FILE:-/etc/kernel/proxmox-boot-uuids}"
+CMDLINE_FILE="${CMDLINE_FILE:-/etc/kernel/cmdline}"
+LOADER_TIMEOUT="${LOADER_TIMEOUT:-10}"
+
+KERNEL_VERSION="${1:-$(uname -r)}"
+
+mkdir -p "$UKI_BUILD_DIR"
+
+if [ ! -f "$UKI_CONFIG" ] && [ -f "${REPO_ROOT}/ukify.conf" ]; then
+  UKI_CONFIG="${REPO_ROOT}/ukify.conf"
+fi
+
+require_file "$UKI_CONFIG"
+require_file "$CMDLINE_FILE"
+require_file "$ESP_UUID_FILE"
+
+LINUX="/boot/vmlinuz-${KERNEL_VERSION}"
+INITRD="/boot/initrd.img-${KERNEL_VERSION}"
+require_file "$LINUX"
+require_file "$INITRD"
+
+TMP_OUTPUT="$(mktemp "${UKI_BUILD_DIR}/proxmox-${KERNEL_VERSION}.efi.XXXXXX")"
+FINAL_OUTPUT="${UKI_BUILD_DIR}/proxmox-${KERNEL_VERSION}.efi"
+
+cleanup_tmp() {
+  [ -f "$TMP_OUTPUT" ] && rm -f "$TMP_OUTPUT"
+}
+trap cleanup_tmp EXIT
+
+log "Building UKI for ${KERNEL_VERSION}"
+if ! ukify build \
+    --config "$UKI_CONFIG" \
+    --linux "$LINUX" \
+    --initrd "$INITRD" \
+    --cmdline @"$CMDLINE_FILE" \
+    --uname "$KERNEL_VERSION" \
+    --output "$TMP_OUTPUT" \
+    --measure \
+    --pcr-banks sha256; then
+  die "ukify build failed"
+fi
+
+mv "$TMP_OUTPUT" "$FINAL_OUTPUT"
+trap - EXIT
+
+log "Inspecting UKI sections for audit"
+ukify inspect "$FINAL_OUTPUT" --measure || log "Warning: measurement inspection failed"
+
+log "Deploying UKI to ESPs listed in $ESP_UUID_FILE"
+
+while read -r uuid; do
+  uuid="${uuid%%#*}"
+  uuid="${uuid//[[:space:]]/}"
+  [ -n "$uuid" ] || continue
+
+  dev="/dev/disk/by-uuid/${uuid}"
+  if [ ! -b "$dev" ]; then
+    log "Skipping ${uuid}: block device not found"
+    continue
+  fi
+
+  mount_point="/run/ukify-esp-${uuid}"
+  mkdir -p "$mount_point"
+  if ! mount -t vfat "$dev" "$mount_point"; then
+    log "Failed to mount ${dev}; cleaning up and continuing"
+    rmdir "$mount_point"
+    continue
+  fi
+
+  target_dir="${mount_point}/EFI/Linux"
+  mkdir -p "$target_dir"
+  log "Copying UKI to ${target_dir}/proxmox-${KERNEL_VERSION}.efi"
+  cp "$FINAL_OUTPUT" "${target_dir}/proxmox-${KERNEL_VERSION}.efi"
+
+  loader_dir="${mount_point}/loader/entries"
+  mkdir -p "$loader_dir"
+  cat > "${loader_dir}/proxmox-uki-${KERNEL_VERSION}.conf" <<EOF_ENTRY
+title    Proxmox UKI (${KERNEL_VERSION})
+version  ${KERNEL_VERSION}
+sort-key 00-uki-${KERNEL_VERSION}
+efi      /EFI/Linux/proxmox-${KERNEL_VERSION}.efi
+EOF_ENTRY
+
+  loader_conf="${mount_point}/loader/loader.conf"
+  tmp_conf="${loader_conf}.tmp"
+  touch "$loader_conf"
+  awk -v entry="proxmox-uki-${KERNEL_VERSION}.conf" -v timeout="$LOADER_TIMEOUT" '
+    BEGIN { idx = 0 }
+    /^[[:space:]]*(default|timeout)[[:space:]]+/ { next }
+    { lines[idx++] = $0 }
+    END {
+      print "default " entry
+      print "timeout " timeout
+      for (i = 0; i < idx; ++i) print lines[i]
+    }
+  ' "$loader_conf" > "$tmp_conf"
+  mv "$tmp_conf" "$loader_conf"
+
+  if command -v bootctl >/dev/null 2>&1; then
+    bootctl --esp-path="$mount_point" set-timeout "$LOADER_TIMEOUT" || log "bootctl failed to set timeout"
+    bootctl --esp-path="$mount_point" set-default "proxmox-uki-${KERNEL_VERSION}.conf" || \
+      log "bootctl failed to set default entry; loader.conf updated manually"
+  else
+    log "bootctl not available; loader.conf set to UKI with timeout ${LOADER_TIMEOUT}s"
+  fi
+
+  umount "$mount_point"
+  rmdir "$mount_point"
+  log "Synced UKI to ESP ${uuid}"
+done < "$ESP_UUID_FILE"
+
+log "UKI deployment complete. Validate loader entries, then remove legacy ones when ready."
