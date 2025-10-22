@@ -224,7 +224,12 @@ adjust_uki_loader_entries() {
 
 list_installed_kernels() {
   dpkg-query -W -f '${Package} ${Version}\n' 'proxmox-kernel-*-pve-signed' 2>/dev/null | \
-    awk -v regex="$DEFAULT_KERNEL_REGEX" '$1 ~ regex { printf "%s-pve\n", $2 }'
+    awk -v regex="$DEFAULT_KERNEL_REGEX" '$1 ~ regex { printf "%s-pve\n", $2 }' | \
+    sort -V
+}
+
+latest_installed_kernel() {
+  list_installed_kernels | tail -n1
 }
 
 regen_kernel_artifacts() {
@@ -241,6 +246,30 @@ regen_kernel_artifacts() {
   if [ "$found" -eq 0 ]; then
     warn "No proxmox-kernel-*-pve-signed packages found; UKI build skipped"
   fi
+}
+
+set_default_uki_entry() {
+  local latest
+  latest=$(latest_installed_kernel)
+  if [ -z "$latest" ]; then
+    warn "Cannot set UKI default: no kernels detected"
+    return
+  fi
+  local entry="${UKI_ENTRY_PREFIX}${latest}.conf"
+  log "Setting default UKI loader entry to ${entry}"
+  set_default_cb() {
+    local mount_point="$1"
+    local uuid="$2"
+    local entry_name="$3"
+    local loader_dir="${mount_point}/loader/entries"
+    if [ ! -f "${loader_dir}/${entry_name}" ]; then
+      warn "UKI entry ${entry_name} missing on ESP ${uuid}"
+      return 0
+    fi
+    bootctl --esp-path="$mount_point" set-default "$entry_name" || \
+      warn "bootctl failed to set default ${entry_name} on ESP ${uuid}"
+  }
+  for_each_esp set_default_cb "$entry"
 }
 
 install_mode() {
@@ -282,6 +311,7 @@ install_mode() {
   fi
 
   regen_kernel_artifacts
+  set_default_uki_entry
   log "Install phase completed successfully"
 }
 
