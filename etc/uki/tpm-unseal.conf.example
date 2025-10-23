@@ -1,21 +1,36 @@
-# TPM2 unseal configuration sourced by initramfs/local-top/90-tpm2-unseal
-# Copy to /etc/uki/tpm-unseal.conf and adjust for your host.
+# TPM2 unseal configuration consumed by zz-tpm2-unseal in the initramfs.
+# Copy to /etc/uki/tpm-unseal.conf and adjust as needed.
 
-# Path inside the initramfs that contains the sealed secret blob created with tpm2-tools.
-TPM_SEALED_BLOB="/etc/uki/zfs-key.blob"
+# Enable/disable autounlock (set to 0 for maintenance mode).
+TPM_AUTOUNLOCK_ENABLED=1
 
-# Path where the unsealed secret will be written during early boot.
-TPM_SECRET_OUTPUT="/run/keys/zfs.key"
+# Recommended layout: sealed artefacts live in a dedicated ZFS dataset.
+ZFS_SEALED_DATASET="rpool/zfs-root-encryption-key"
+ZFS_SEALED_MOUNT="/run/zfs-sealed"
+ZFS_SEALED_PUBLIC_NAME="zfsroot-sealed.pub"
+ZFS_SEALED_PRIVATE_NAME="zfsroot-sealed.priv"
+PCR_POLICY_NAME="zfsroot-pcr.policy"
+PCR_SIGNATURE_NAME="zfsroot-pcr.signature"
+PCR_DIGEST_NAME="zfsroot-pcr11.txt"
 
-# Ownership/permissions for the extracted secret.
+# Optional PCR log locations (defaults drop logs beside the sealed blobs).
+PCR7_LOG_PATH=""
+PCR11_LOG_PATH=""
+
+# TPM transport selection (`auto`, `/dev/tpmrm0`, etc.).
+TPM2_DEVICE="auto"
+
+# Where to write the unsealed secret; defaults to <dataset>/<prefix>.plain.
+TPM_SECRET_OUTPUT="/run/zfs-sealed/zfsroot.plain"
 TPM_SECRET_OWNER="root:root"
 TPM_SECRET_MODE=0600
 
-# Extra options forwarded to tpm2_unseal (default enforces PCR 7+11).
-TPM2_UNSEAL_OPTS="--pcr-list sha256:7,11"
+# Optionally load the key directly into ZFS after retrieval.
+ZFS_LOAD_KEY_DATASET=""
+ZFS_BIN="/sbin/zfs"
 
-# Optional: override the TPM2 device path (`auto`, `/dev/tpmrm0`, etc.).
-TPM2_DEVICE="auto"
+# Number of attempts to mount the sealed dataset (1+ imports between retries).
+TPM_MOUNT_ATTEMPTS=10
 
-# Optional: add further tpm2_unseal flags (leave empty for simple policies).
-#TPM2_UNSEAL_OPTS="--pcr-list sha256:7,11 --auth somevalue"
+# Secure Boot public key used for policy verification (copied into the initramfs).
+SECUREBOOT_PUBKEY="/etc/kernel/secureboot/db_pubkey.pem"

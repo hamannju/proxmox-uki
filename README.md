@@ -9,9 +9,10 @@ Utilities and configuration templates to build and deploy signed Unified Kernel 
 ## Repository Layout
 - `etc/systemd/ukify.conf` – base ukify configuration referenced by the hook (copy to `/etc/systemd/ukify.conf`).
 - `etc/kernel/postinst.d/50-uki-sync` – postinst hook that rebuilds the UKI, signs it, syncs it to every ESP, enforces the UKI as the default entry, removes legacy kernel/initrd layouts, and sets the boot menu timeout.
-- `etc/initramfs-tools/scripts/local-top/90-tpm2-unseal` – initramfs helper that unseals a TPM2-protected secret during early boot.
+- `etc/initramfs-tools/scripts/local-top/zz-tpm2-unseal` – initramfs helper that unseals a TPM2-protected secret during early boot with bounded retries.
 - `etc/uki/tpm-unseal.conf.example` – sample configuration for the TPM unseal helper.
 - `scripts/uki-migrate.sh` – non-interactive installer/uninstaller for switching between UKI-only and stock Proxmox boot flows.
+- `scripts/tpm2-seal-uki.sh` – generates sealed secret blobs plus PCR policy/signature inputs for the initramfs helper.
 - `scripts/disable-proxmox-stock-boot.sh` – idempotent helper to disable the stock `zz-proxmox-boot` hook and divert `proxmox-boot-tool`.
 - `scripts/` – helper utilities for mounting ESPs (`mount-esp.sh`, `umount-esp.sh`) and shared logic (`esp-helper.sh`).
 - `requirements/` – captured discovery notes and requirements for the UKI workflow.
@@ -25,7 +26,7 @@ Utilities and configuration templates to build and deploy signed Unified Kernel 
 If you prefer to stage components by hand:
 1. Disable stock boot hooks with `scripts/disable-proxmox-stock-boot.sh`.
 2. Copy `etc/systemd/ukify.conf` to `/etc/systemd/ukify.conf` and `etc/kernel/postinst.d/50-uki-sync` to `/etc/kernel/postinst.d/50-uki-sync` (chmod `0755`).
-3. Optionally copy the TPM helper (`etc/initramfs-tools/scripts/local-top/90-tpm2-unseal`) and config template (`etc/uki/tpm-unseal.conf.example`); exporting `UKI_REPO_ROOT` lets the hook locate repo assets.
+3. Optionally copy the TPM helper (`etc/initramfs-tools/scripts/local-top/zz-tpm2-unseal`) and config template (`etc/uki/tpm-unseal.conf.example`); exporting `UKI_REPO_ROOT` lets the hook locate repo assets.
 4. Run `/etc/kernel/postinst.d/50-uki-sync "$(uname -r)"` once to seed the initial UKI. Future kernel installs trigger it automatically.
 
 ## Handy Commands

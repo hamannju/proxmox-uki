@@ -32,10 +32,13 @@ UKI_BUILD_DIR="${UKI_BUILD_DIR:-${REPO_ROOT}/build/uki}"
 ESP_UUID_FILE="${ESP_UUID_FILE:-/etc/kernel/proxmox-boot-uuids}"
 CMDLINE_FILE="${CMDLINE_FILE:-/etc/kernel/cmdline}"
 LOADER_TIMEOUT="${LOADER_TIMEOUT:-10}"
-TPM_INITRAMFS_HELPER="${REPO_ROOT}/etc/initramfs-tools/scripts/local-top/90-tpm2-unseal"
-TPM_INITRAMFS_DEST="/etc/initramfs-tools/scripts/local-top/90-tpm2-unseal"
+TPM_INITRAMFS_HELPER="${REPO_ROOT}/etc/initramfs-tools/scripts/local-top/zz-tpm2-unseal"
+TPM_INITRAMFS_DEST="/etc/initramfs-tools/scripts/local-top/zz-tpm2-unseal"
+TPM_INITRAMFS_HOOK_SOURCE="${REPO_ROOT}/etc/initramfs-tools/hooks/40-uki-tpm"
+TPM_INITRAMFS_HOOK_DEST="/etc/initramfs-tools/hooks/40-uki-tpm"
 TPM_CONFIG_SOURCE="${REPO_ROOT}/etc/uki/tpm-unseal.conf.example"
 TPM_CONFIG_DEST="/etc/uki/tpm-unseal.conf"
+TPM_INITRAMFS_CONFIG="/etc/initramfs-tools/root/etc/uki/tpm-unseal.conf"
 
 KERNEL_VERSION="${1:-$(uname -r)}"
 
@@ -62,6 +65,8 @@ sync_tpm_unseal_assets() {
       install -m 0755 "$TPM_INITRAMFS_HELPER" "$TPM_INITRAMFS_DEST"
       TPM_ASSETS_UPDATED=1
     fi
+    rm -f /etc/initramfs-tools/scripts/local-top/90-tpm2-unseal /etc/initramfs-tools/scripts/local-top/90-tpm2-unseal.* 2>/dev/null || true
+    rm -f /etc/initramfs-tools/scripts/local-top/zz-tpm2-unseal.*.bak 2>/dev/null || true
   else
     log "Warning: TPM unseal helper missing at $TPM_INITRAMFS_HELPER"
   fi
@@ -70,6 +75,22 @@ sync_tpm_unseal_assets() {
   if [ -f "$TPM_CONFIG_SOURCE" ] && [ ! -f "$TPM_CONFIG_DEST" ]; then
     log "Installing TPM unseal config template to $TPM_CONFIG_DEST"
     install -m 0640 "$TPM_CONFIG_SOURCE" "$TPM_CONFIG_DEST"
+  fi
+
+  if [ -f "$TPM_INITRAMFS_HOOK_SOURCE" ]; then
+    mkdir -p "$(dirname "$TPM_INITRAMFS_HOOK_DEST")"
+    if [ ! -f "$TPM_INITRAMFS_HOOK_DEST" ] || ! cmp -s "$TPM_INITRAMFS_HOOK_SOURCE" "$TPM_INITRAMFS_HOOK_DEST"; then
+      install -m 0755 "$TPM_INITRAMFS_HOOK_SOURCE" "$TPM_INITRAMFS_HOOK_DEST"
+      TPM_ASSETS_UPDATED=1
+    fi
+  fi
+
+  if [ -f "$TPM_CONFIG_DEST" ]; then
+    mkdir -p "$(dirname "$TPM_INITRAMFS_CONFIG")"
+    if [ ! -f "$TPM_INITRAMFS_CONFIG" ] || ! cmp -s "$TPM_CONFIG_DEST" "$TPM_INITRAMFS_CONFIG"; then
+      install -m 0640 "$TPM_CONFIG_DEST" "$TPM_INITRAMFS_CONFIG"
+      TPM_ASSETS_UPDATED=1
+    fi
   fi
 }
 

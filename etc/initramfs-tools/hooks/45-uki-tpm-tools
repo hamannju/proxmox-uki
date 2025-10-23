@@ -1,0 +1,57 @@
+#!/bin/sh
+set -e
+
+PREREQ=""
+
+prereqs() {
+    echo "$PREREQ"
+}
+
+case "$1" in
+    prereqs)
+        prereqs
+        exit 0
+        ;;
+    *)
+        ;;
+esac
+
+. /usr/share/initramfs-tools/hook-functions
+
+BASE_BIN=$(command -v tpm2 2>/dev/null || true)
+if [ -n "$BASE_BIN" ]; then
+    copy_exec "$BASE_BIN"
+    mkdir -p "$DESTDIR/usr/bin"
+fi
+
+TPM_SUBCOMMANDS="tpm2_createprimary tpm2_load tpm2_unseal tpm2_startauthsession tpm2_policypcr tpm2_policyauthorize tpm2_flushcontext tpm2_loadexternal tpm2_verifysignature"
+
+for tool in $TPM_SUBCOMMANDS; do
+    if command -v "$tool" >/dev/null 2>&1; then
+        copy_exec "$(command -v "$tool")"
+    elif [ -n "$BASE_BIN" ] && [ -f "$DESTDIR/usr/bin/tpm2" ]; then
+        ln -sf tpm2 "$DESTDIR/usr/bin/$tool"
+    else
+        echo "WARNING: $tool not found in PATH" >&2
+    fi
+done
+
+AWK_BIN=$(command -v awk 2>/dev/null || true)
+if [ -n "$AWK_BIN" ]; then
+    copy_exec "$AWK_BIN"
+fi
+
+KEY_ROOT="/etc/kernel/secureboot"
+if [ -d "$KEY_ROOT" ]; then
+    mkdir -p "$DESTDIR$KEY_ROOT"
+    if [ -f "$KEY_ROOT/db.crt.pem" ]; then
+        copy_file config "$KEY_ROOT/db.crt.pem" "$KEY_ROOT/db.crt.pem"
+    fi
+    if [ -f "$KEY_ROOT/db_pubkey.pem" ]; then
+        copy_file config "$KEY_ROOT/db_pubkey.pem" "$KEY_ROOT/db_pubkey.pem"
+    elif [ -f "$KEY_ROOT/db.crt.pem" ] && command -v openssl >/dev/null 2>&1; then
+        openssl x509 -in "$KEY_ROOT/db.crt.pem" -pubkey -noout > "$DESTDIR$KEY_ROOT/db_pubkey.pem"
+    fi
+fi
+
+exit 0

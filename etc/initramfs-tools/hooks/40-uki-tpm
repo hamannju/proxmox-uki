@@ -1,0 +1,26 @@
+#!/bin/sh
+set -e
+
+PREREQ=""
+
+prereqs() {
+    echo "$PREREQ"
+}
+
+case "$1" in
+    prereqs)
+        prereqs
+        exit 0
+        ;;
+    *)
+        ;;
+esac
+
+. /usr/share/initramfs-tools/hook-functions
+
+CONFIG="/etc/uki/tpm-unseal.conf"
+if [ -f "$CONFIG" ]; then
+    copy_file config "$CONFIG" "$CONFIG"
+fi
+
+exit 0

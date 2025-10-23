@@ -14,8 +14,12 @@ HOOK_SRC="${REPO_ROOT}/etc/kernel/postinst.d/50-uki-sync"
 HOOK_DEST="/etc/kernel/postinst.d/50-uki-sync"
 UKIFY_CONF_SRC="${REPO_ROOT}/etc/systemd/ukify.conf"
 UKIFY_CONF_DEST="/etc/systemd/ukify.conf"
-TPM_HELPER_SRC="${REPO_ROOT}/etc/initramfs-tools/scripts/local-top/90-tpm2-unseal"
-TPM_HELPER_DEST="/etc/initramfs-tools/scripts/local-top/90-tpm2-unseal"
+TPM_HELPER_SRC="${REPO_ROOT}/etc/initramfs-tools/scripts/local-top/zz-tpm2-unseal"
+TPM_HELPER_DEST="/etc/initramfs-tools/scripts/local-top/zz-tpm2-unseal"
+TPM_TOOLS_HOOK_SRC="${REPO_ROOT}/etc/initramfs-tools/hooks/45-uki-tpm-tools"
+TPM_TOOLS_HOOK_DEST="/etc/initramfs-tools/hooks/45-uki-tpm-tools"
+TPM_CONFIG_HOOK_SRC="${REPO_ROOT}/etc/initramfs-tools/hooks/40-uki-tpm"
+TPM_CONFIG_HOOK_DEST="/etc/initramfs-tools/hooks/40-uki-tpm"
 TPM_CONF_SRC="${REPO_ROOT}/etc/uki/tpm-unseal.conf.example"
 TPM_CONF_DEST="/etc/uki/tpm-unseal.conf"
 SECUREBOOT_DIR="/etc/kernel/secureboot"
@@ -64,7 +68,13 @@ ensure_secureboot_keys() {
     return
   fi
   log "Secure Boot keys missing; generating via 'ukify genkey'"
-  ukify genkey --common-name "SecureBoot signing key on $(hostname -f 2>/dev/null || hostname)" || die "Failed to generate Secure Boot keys"
+  local pcr_priv="$SECUREBOOT_DIR/db.pcr-private.pem"
+  local pcr_pub="$SECUREBOOT_DIR/db.pcr-public.pem"
+  ukify genkey \
+    --secureboot-private-key="$SECUREBOOT_KEY" \
+    --secureboot-certificate="$SECUREBOOT_CERT" \
+    --pcr-private-key="$pcr_priv" \
+    --pcr-public-key="$pcr_pub" || die "Failed to generate Secure Boot keys"
 }
 
 for_each_esp() {
@@ -301,11 +311,26 @@ install_mode() {
 
   if [ -x "$TPM_HELPER_SRC" ]; then
     install_file "$TPM_HELPER_SRC" "$TPM_HELPER_DEST" 0755 "$backup_suffix"
+    rm -f /etc/initramfs-tools/scripts/local-top/90-tpm2-unseal /etc/initramfs-tools/scripts/local-top/90-tpm2-unseal.* 2>/dev/null || true
+    rm -f /etc/initramfs-tools/scripts/local-top/zz-tpm2-unseal.*.bak 2>/dev/null || true
   else
     warn "TPM helper source missing at $TPM_HELPER_SRC"
   fi
 
+  if [ -x "$TPM_TOOLS_HOOK_SRC" ]; then
+    install_file "$TPM_TOOLS_HOOK_SRC" "$TPM_TOOLS_HOOK_DEST" 0755 "$backup_suffix"
+  else
+    warn "TPM tools hook missing at $TPM_TOOLS_HOOK_SRC"
+  fi
+
+  if [ -x "$TPM_CONFIG_HOOK_SRC" ]; then
+    install_file "$TPM_CONFIG_HOOK_SRC" "$TPM_CONFIG_HOOK_DEST" 0755 "$backup_suffix"
+  else
+    warn "TPM config hook missing at $TPM_CONFIG_HOOK_SRC"
+  fi
+
   if [ -f "$TPM_CONF_SRC" ] && [ ! -f "$TPM_CONF_DEST" ]; then
+    mkdir -p "$(dirname "$TPM_CONF_DEST")"
     install -m 0640 "$TPM_CONF_SRC" "$TPM_CONF_DEST"
     log "Installed TPM config template at $TPM_CONF_DEST"
   fi
@@ -354,6 +379,16 @@ uninstall_mode() {
   if [ -f "$TPM_HELPER_DEST" ]; then
     log "Removing TPM helper $TPM_HELPER_DEST"
     rm -f "$TPM_HELPER_DEST"
+  fi
+
+  if [ -f "$TPM_TOOLS_HOOK_DEST" ]; then
+    log "Removing TPM tools hook $TPM_TOOLS_HOOK_DEST"
+    rm -f "$TPM_TOOLS_HOOK_DEST"
+  fi
+
+  if [ -f "$TPM_CONFIG_HOOK_DEST" ]; then
+    log "Removing TPM config hook $TPM_CONFIG_HOOK_DEST"
+    rm -f "$TPM_CONFIG_HOOK_DEST"
   fi
 
   if [ -d /etc/initramfs-tools/scripts/local-top ] && [ -z "$(ls /etc/initramfs-tools/scripts/local-top 2>/dev/null)" ]; then

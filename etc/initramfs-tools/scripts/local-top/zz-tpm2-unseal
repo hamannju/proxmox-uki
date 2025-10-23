@@ -1,0 +1,302 @@
+#!/bin/sh
+# Initramfs helper to unseal a TPM2-protected secret early in boot.
+# Designed for PCR11 + PolicyAuthorize workflows produced by scripts/tpm2-seal-uki.sh.
+
+PREREQ="zfs"
+
+prereqs() {
+    echo "$PREREQ"
+}
+
+case "$1" in
+    prereqs)
+        prereqs
+        exit 0
+        ;;
+    *)
+        ;;
+esac
+
+set -eu
+
+export PATH=/usr/bin:/usr/sbin:/bin:/sbin:"${PATH}"
+
+log() {
+    echo "[tpm2-unseal] $*" > /dev/kmsg 2>/dev/null || echo "[tpm2-unseal] $*"
+}
+
+CONFIG_FILE="/etc/uki/tpm-unseal.conf"
+if [ -r "$CONFIG_FILE" ]; then
+    # shellcheck disable=SC1090
+    . "$CONFIG_FILE"
+else
+    log "Config $CONFIG_FILE missing; skipping TPM2 unseal"
+    exit 0
+fi
+
+: "${TPM_AUTOUNLOCK_ENABLED:=1}"
+: "${TPM_SEALED_PUBLIC:=/etc/uki/zfs-sealed.pub}"
+: "${TPM_SEALED_PRIVATE:=/etc/uki/zfs-sealed.priv}"
+: "${TPM_SECRET_OUTPUT:=}"
+: "${TPM_SECRET_MODE:=0600}"
+: "${TPM_SECRET_OWNER:=root:root}"
+: "${TPM2_DEVICE:=auto}"
+: "${ZFS_BIN:=/sbin/zfs}"
+: "${ZFS_LOAD_KEY_DATASET:=}"
+: "${ZFS_SEALED_DATASET:=}"
+: "${ZFS_SEALED_MOUNT:=/run/zfs-sealed}"
+: "${ZFS_SEALED_PUBLIC_NAME:=sealed.pub}"
+: "${ZFS_SEALED_PRIVATE_NAME:=sealed.priv}"
+: "${PCR7_LOG_PATH:=}"
+: "${PCR11_LOG_PATH:=}"
+: "${PCR_POLICY_NAME:=}"
+: "${PCR_SIGNATURE_NAME:=}"
+: "${PCR_DIGEST_NAME:=}"
+: "${SECUREBOOT_PUBKEY:=/etc/kernel/secureboot/db_pubkey.pem}"
+: "${TPM_MOUNT_ATTEMPTS:=10}"
+
+if [ "$TPM_AUTOUNLOCK_ENABLED" -ne 1 ]; then
+    log "Autounlock disabled via configuration"
+    exit 0
+fi
+
+# Resolve dataset-backed artefact paths.
+PCR_POLICY_PATH="$PCR_POLICY_NAME"
+PCR_SIGNATURE_PATH="$PCR_SIGNATURE_NAME"
+PCR_DIGEST_PATH="$PCR_DIGEST_NAME"
+
+MOUNTED_DATASET=0
+
+REQUIRED_CMDS="tpm2_createprimary tpm2_load tpm2_unseal tpm2_startauthsession tpm2_policypcr tpm2_policyauthorize tpm2_loadexternal tpm2_verifysignature"
+for needed in $REQUIRED_CMDS; do
+    if ! command -v "$needed" >/dev/null 2>&1; then
+        log "$needed not available; skipping autounlock"
+        exit 0
+    fi
+done
+
+mount_sealed_dataset() {
+    [ -n "$ZFS_SEALED_DATASET" ] || return 0
+
+    mkdir -p "$ZFS_SEALED_MOUNT"
+    attempt=1
+    while [ $attempt -le "$TPM_MOUNT_ATTEMPTS" ]; do
+        if mountpoint -q "$ZFS_SEALED_MOUNT"; then
+            return 0
+        fi
+        if mount -t zfs "$ZFS_SEALED_DATASET" "$ZFS_SEALED_MOUNT" >/dev/null 2>&1; then
+            MOUNTED_DATASET=1
+            return 0
+        fi
+        log "Attempt $attempt: $ZFS_SEALED_DATASET not yet mountable"
+        attempt=$((attempt + 1))
+        sleep 1
+    done
+    log "Skipping TPM unseal; dataset $ZFS_SEALED_DATASET unavailable"
+    return 1
+}
+
+if mount_sealed_dataset && mountpoint -q "$ZFS_SEALED_MOUNT"; then
+    if [ -n "$ZFS_SEALED_DATASET" ]; then
+        if [ "${ZFS_SEALED_PUBLIC_NAME#/}" = "$ZFS_SEALED_PUBLIC_NAME" ]; then
+            TPM_SEALED_PUBLIC="$ZFS_SEALED_MOUNT/$ZFS_SEALED_PUBLIC_NAME"
+        else
+            TPM_SEALED_PUBLIC="$ZFS_SEALED_PUBLIC_NAME"
+        fi
+
+        if [ "${ZFS_SEALED_PRIVATE_NAME#/}" = "$ZFS_SEALED_PRIVATE_NAME" ]; then
+            TPM_SEALED_PRIVATE="$ZFS_SEALED_MOUNT/$ZFS_SEALED_PRIVATE_NAME"
+        else
+            TPM_SEALED_PRIVATE="$ZFS_SEALED_PRIVATE_NAME"
+        fi
+
+        if [ -n "$PCR_POLICY_NAME" ]; then
+            if [ "${PCR_POLICY_NAME#/}" = "$PCR_POLICY_NAME" ]; then
+                PCR_POLICY_PATH="$ZFS_SEALED_MOUNT/$PCR_POLICY_NAME"
+            else
+                PCR_POLICY_PATH="$PCR_POLICY_NAME"
+            fi
+        fi
+
+        if [ -n "$PCR_SIGNATURE_NAME" ]; then
+            if [ "${PCR_SIGNATURE_NAME#/}" = "$PCR_SIGNATURE_NAME" ]; then
+                PCR_SIGNATURE_PATH="$ZFS_SEALED_MOUNT/$PCR_SIGNATURE_NAME"
+            else
+                PCR_SIGNATURE_PATH="$PCR_SIGNATURE_NAME"
+            fi
+        fi
+
+        if [ -n "$PCR_DIGEST_NAME" ]; then
+            if [ "${PCR_DIGEST_NAME#/}" = "$PCR_DIGEST_NAME" ]; then
+                PCR_DIGEST_PATH="$ZFS_SEALED_MOUNT/$PCR_DIGEST_NAME"
+            else
+                PCR_DIGEST_PATH="$PCR_DIGEST_NAME"
+            fi
+        fi
+
+        if [ -z "$PCR7_LOG_PATH" ]; then
+            PCR7_LOG_PATH="$ZFS_SEALED_MOUNT/pcr7.last"
+        fi
+        if [ -z "$PCR11_LOG_PATH" ]; then
+            PCR11_LOG_PATH="$ZFS_SEALED_MOUNT/pcr11.last"
+        fi
+        if [ -z "$TPM_SECRET_OUTPUT" ]; then
+            priv_base="$(basename "$ZFS_SEALED_PRIVATE_NAME")"
+            priv_base="${priv_base%.priv}"
+            TPM_SECRET_OUTPUT="$ZFS_SEALED_MOUNT/${priv_base}.plain"
+        fi
+    fi
+else
+    log "Continuing with sealed artefacts in /etc/uki"
+fi
+
+cleanup() {
+    rm -rf "$TMPDIR"
+    if command -v tpm2_flushcontext >/dev/null 2>&1; then
+        tpm_exec tpm2_flushcontext -t >/dev/null 2>&1 || true
+        tpm_exec tpm2_flushcontext -l >/dev/null 2>&1 || true
+        tpm_exec tpm2_flushcontext -s >/dev/null 2>&1 || true
+    fi
+    if [ "$MOUNTED_DATASET" -eq 1 ]; then
+        umount "$ZFS_SEALED_MOUNT" >/dev/null 2>&1 || true
+    fi
+}
+
+if [ ! -r "$TPM_SEALED_PUBLIC" ] || [ ! -r "$TPM_SEALED_PRIVATE" ]; then
+    log "Sealed blobs missing; skipping autounlock"
+    cleanup
+    exit 0
+fi
+
+if [ -z "$PCR_POLICY_PATH" ] || [ ! -r "$PCR_POLICY_PATH" ]; then
+    log "PCR policy missing ($PCR_POLICY_PATH); skipping autounlock"
+    cleanup
+    exit 0
+fi
+
+if [ -z "$PCR_SIGNATURE_PATH" ] || [ ! -r "$PCR_SIGNATURE_PATH" ]; then
+    log "PCR signature missing ($PCR_SIGNATURE_PATH); skipping autounlock"
+    cleanup
+    exit 0
+fi
+
+if [ ! -r "$SECUREBOOT_PUBKEY" ]; then
+    log "Secure Boot public key missing at $SECUREBOOT_PUBKEY"
+    cleanup
+    exit 0
+fi
+
+TPM_TCTI_ARG=""
+if [ "$TPM2_DEVICE" != "auto" ]; then
+    TPM_TCTI_ARG="--tcti=device:$TPM2_DEVICE"
+fi
+
+tpm_exec() {
+    cmd="$1"
+    shift
+    if [ -n "$TPM_TCTI_ARG" ]; then
+        "$cmd" "$TPM_TCTI_ARG" "$@"
+    else
+        "$cmd" "$@"
+    fi
+}
+
+TMPDIR=$(mktemp -d /run/tpm-unseal.XXXXXX 2>/dev/null || mktemp -d)
+trap cleanup EXIT
+
+PRIMARY_CTX="$TMPDIR/primary.ctx"
+SEALED_CTX="$TMPDIR/sealed.ctx"
+SESSION_CTX="$TMPDIR/session.ctx"
+SIGNING_CTX="$TMPDIR/signing.ctx"
+SIGNING_NAME="$TMPDIR/signing.name"
+VERIFICATION_TKT="$TMPDIR/verification.tkt"
+
+if ! tpm_exec tpm2_createprimary -Q -C o -g sha256 -G ecc -c "$PRIMARY_CTX"; then
+    log "Failed to create TPM primary context"
+    exit 0
+fi
+
+if ! tpm_exec tpm2_load -Q -C "$PRIMARY_CTX" -u "$TPM_SEALED_PUBLIC" -r "$TPM_SEALED_PRIVATE" -c "$SEALED_CTX"; then
+    log "Failed to load sealed object"
+    exit 0
+fi
+
+if ! tpm_exec tpm2_loadexternal -Q -C o -G rsa -u "$SECUREBOOT_PUBKEY" -c "$SIGNING_CTX" -n "$SIGNING_NAME"; then
+    log "Failed to load Secure Boot public key"
+    exit 0
+fi
+
+if ! tpm_exec tpm2_verifysignature -Q -c "$SIGNING_CTX" -g sha256 -m "$PCR_POLICY_PATH" -s "$PCR_SIGNATURE_PATH" -t "$VERIFICATION_TKT" -f rsassa; then
+    log "PCR signature verification failed"
+    exit 0
+fi
+
+if ! tpm_exec tpm2_startauthsession -Q --policy-session -S "$SESSION_CTX"; then
+    log "Failed to start policy session"
+    exit 0
+fi
+
+if ! tpm_exec tpm2_policypcr -Q -S "$SESSION_CTX" -l sha256:11; then
+    log "Failed to satisfy PCR policy"
+    tpm_exec tpm2_flushcontext "$SESSION_CTX" >/dev/null 2>&1 || true
+    exit 0
+fi
+
+if ! tpm_exec tpm2_policyauthorize -Q -S "$SESSION_CTX" -i "$PCR_POLICY_PATH" -n "$SIGNING_NAME" -t "$VERIFICATION_TKT"; then
+    log "PolicyAuthorize enforcement failed"
+    tpm_exec tpm2_flushcontext "$SESSION_CTX" >/dev/null 2>&1 || true
+    exit 0
+fi
+
+if [ -n "$TPM_TCTI_ARG" ]; then
+    SECRET="$($TPM2_UNSEAL_BIN -Q -c "$SEALED_CTX" -p session:"$SESSION_CTX" "$TPM_TCTI_ARG" 2>/dev/null || true)"
+else
+    SECRET="$($TPM2_UNSEAL_BIN -Q -c "$SEALED_CTX" -p session:"$SESSION_CTX" 2>/dev/null || true)"
+fi
+
+tpm_exec tpm2_flushcontext "$SESSION_CTX" >/dev/null 2>&1 || true
+
+if [ -z "$SECRET" ]; then
+    log "Unseal produced empty secret"
+    exit 0
+fi
+
+if [ -n "$TPM_SECRET_OUTPUT" ]; then
+    mkdir -p "$(dirname "$TPM_SECRET_OUTPUT")"
+    umask 077
+    if printf '%s' "$SECRET" > "$TPM_SECRET_OUTPUT"; then
+        chown "$TPM_SECRET_OWNER" "$TPM_SECRET_OUTPUT" 2>/dev/null || true
+        chmod "$TPM_SECRET_MODE" "$TPM_SECRET_OUTPUT" 2>/dev/null || true
+        log "Secret unsealed to $TPM_SECRET_OUTPUT"
+    else
+        log "Failed to write $TPM_SECRET_OUTPUT"
+        rm -f "$TPM_SECRET_OUTPUT"
+    fi
+fi
+
+if [ -n "$ZFS_LOAD_KEY_DATASET" ] && command -v "$ZFS_BIN" >/dev/null 2>&1; then
+    if printf '%s' "$SECRET" | "$ZFS_BIN" load-key -L prompt "$ZFS_LOAD_KEY_DATASET" >/dev/null 2>&1; then
+        log "Loaded ZFS key for $ZFS_LOAD_KEY_DATASET"
+    else
+        log "Failed to load ZFS key for $ZFS_LOAD_KEY_DATASET"
+    fi
+fi
+
+SECRET=""
+
+if [ -n "$PCR7_LOG_PATH" ]; then
+    mkdir -p "$(dirname "$PCR7_LOG_PATH")"
+    tpm_exec tpm2_pcrread sha256:7 2>/dev/null | awk 'NR>1 {print $2}' > "$PCR7_LOG_PATH" 2>/dev/null || true
+fi
+
+if [ -n "$PCR11_LOG_PATH" ]; then
+    mkdir -p "$(dirname "$PCR11_LOG_PATH")"
+    tpm_exec tpm2_pcrread sha256:11 2>/dev/null | awk 'NR>1 {print $2}' > "$PCR11_LOG_PATH" 2>/dev/null || true
+fi
+
+if [ -n "$PCR_DIGEST_PATH" ]; then
+    mkdir -p "$(dirname "$PCR_DIGEST_PATH")"
+    tpm_exec tpm2_pcrread sha256:11 2>/dev/null | awk 'NR>1 {print $2}' > "$PCR_DIGEST_PATH" 2>/dev/null || true
+fi
+
+exit 0
